@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "botanikos",
+  "version": "${version}",
+  "name": "ERYDON Botanikos",
+  "description": "White and lilac lavender, ornamental grasses, climbing wisteria, connected boxwood and yew hedges, clipped topiary and directional lawns for formal gardens.",
+  "authors": ["Oliver"],
+  "contact": {
+    "homepage": "https://erydon.co.uk",
+    "sources": "https://github.com/erydon-mod/botanikos",
+    "issues": "https://github.com/erydon-mod/botanikos/issues"
+  },
+  "license": "LicenseRef-Oliver-Restricted-1.0",
+  "icon": "assets/botanikos/icon.png",
+  "environment": "*",
+  "mixins": [
+    "botanikos.topiary.mixins.json",
+    { "config": "botanikos.particles.mixins.json", "environment": "client" },
+    { "config": "botanikos.axiom.mixins.json", "environment": "client" },
+    { "config": "botanikos.iris.mixins.json", "environment": "client" }
+  ],
+  "entrypoints": {
+    "main": ["com.oliver.botanikos.options.Options", "com.oliver.botanikos.Botanikos"],
+    "client": [
+      "com.oliver.botanikos.options.OptionsClient",
+      "com.oliver.botanikos.client.RendererNotice",
+      "com.oliver.botanikos.BotanikosClient"
+    ],
+    "modmenu": ["com.oliver.botanikos.client.BotanikosModMenu"]
+  },
+  "suggests": {
+    "modmenu": "*"
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": ">=${fabric_api_version}"
+  }
+}

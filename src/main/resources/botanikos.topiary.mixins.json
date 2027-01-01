@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.oliver.botanikos.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "GardenDebugStickMixin",
+    "TopiaryBlockViewMixin",
+    "TopiaryRaycastContextMixin",
+    "TopiaryBreakReachMixin",
+    "TopiaryUseReachMixin"
+  ],
+  "client": ["HedgeRedrawMixin"],
+  "injectors": {"defaultRequire": 1}
+}

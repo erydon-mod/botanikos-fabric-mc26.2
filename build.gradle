@@ -1,0 +1,262 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.20.2'
+}
+
+group = maven_group
+version = mod_version
+
+// A synced workspace can keep resource directories open between Gradle runs.
+def localBuild = providers.gradleProperty('botanikosBuildDir').orNull
+if (localBuild != null) {
+    layout.buildDirectory.set(file(localBuild))
+}
+
+base {
+    archivesName = "botanikos-fabric-mc${minecraft_version}"
+}
+
+repositories {
+    exclusiveContent {
+        forRepository { maven { url = 'https://api.modrinth.com/maven' } }
+        filter {
+            includeModule('maven.modrinth', 'iris')
+            includeModule('maven.modrinth', 'modmenu')
+        }
+    }
+}
+
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    // The optional help screen is only loaded through Mod Menu's client entrypoint.
+    compileOnly 'maven.modrinth:modmenu:tYTaNv6M'
+    // Axiom supplies LuaJ when installed. It is only needed here to compile the optional brush integration.
+    compileOnly 'org.luaj:luaj-jse:3.0.1'
+    compileOnly 'maven.modrinth:iris:gxZWWnKH'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+// Derive all layer heights from the authored full block so their surface and blade fallback stay aligned.
+def lawnModel = layout.projectDirectory.file(
+    'src/main/resources/assets/botanikos/models/block/mowed_lawn.json'
+)
+def layerModelDirectory = layout.buildDirectory.dir('generated/lawn-layer-resources')
+def generateLawnLayerModels = tasks.register('generateLawnLayerModels') {
+    inputs.file(lawnModel)
+    outputs.dir(layerModelDirectory)
+
+    doLast {
+        def modelText = lawnModel.asFile.getText('UTF-8')
+        def modelsDirectory = layerModelDirectory.get().dir('assets/botanikos/models/block').asFile
+        modelsDirectory.mkdirs()
+        for (int layer = 1; layer <= 8; layer++) {
+            int height = layer * 2
+            int offset = height - 16
+            def model = new groovy.json.JsonSlurper().parseText(modelText)
+            model.textures.layer_rim = 'botanikos:block/mowed_lawn_layer_rim'
+
+            // The layer's exposed sides are grass right down to its underside.
+            def base = model.elements[0]
+            base.to[1] = height
+            for (String side : ['north', 'east', 'south', 'west']) {
+                base.faces[side].texture = '#layer_rim'
+                base.faces[side].tintindex = 0
+                base.faces[side].uv = [0, 16 - height, 16, 16]
+            }
+            if (height < 16) {
+                base.faces.up.remove('cullface')
+            }
+            model.elements.remove(1)
+
+            for (def blades : model.elements.drop(1)) {
+                blades.from[1] += offset
+                blades.to[1] += offset
+                if (blades.rotation != null) {
+                    blades.rotation.origin[1] += offset
+                }
+                if (height < 16) {
+                    blades.faces.values().each { it.remove('cullface') }
+                }
+            }
+
+            def json = groovy.json.JsonOutput.toJson(model)
+            new File(modelsDirectory, "mowed_lawn_layer_${layer}.json").setText(json + '\n', 'UTF-8')
+        }
+    }
+}
+sourceSets.main.resources.srcDir(generateLawnLayerModels)
+
+def topiaryModelDirectory = layout.buildDirectory.dir('generated/topiary-resources')
+def generateTopiaryModels = tasks.register('generateTopiaryModels') {
+    outputs.dir(topiaryModelDirectory)
+
+    doLast {
+        def assets = topiaryModelDirectory.get().dir('assets/botanikos').asFile
+        def writeModel = { String path, Map data ->
+            def file = new File(assets, path + '.json')
+            file.parentFile.mkdirs()
+            file.setText(groovy.json.JsonOutput.toJson(data) + '\n', 'UTF-8')
+        }
+        def writePlant = { String id, String blockModel, Map variants ->
+            writeModel("blockstates/${id}", [variants: variants])
+            // The baked foliage fits a single cell for every size. Frame the crown
+            // and stem together. This also covers the old multipart ball items.
+            boolean cone = id.startsWith('topiary_cone_')
+            boolean ball = id.startsWith('topiary_ball_')
+            def scale = cone ? 0.91 : ball && !id.endsWith('_medium') && !id.endsWith('_large') ? 0.85 : 0.875
+            def lift = cone ? 1.0 : ball ? 0.25 : 0.65
+            writeModel("models/item/${id}", [parent: blockModel, gui_light: 'front',
+                display: [gui: [rotation: [30, 225, 0], translation: [0, lift, 0], scale: [scale] * 3]]])
+        }
+        for (String form : ['ball', 'beehive', 'cone']) {
+            for (String species : ['buxus', 'yew']) {
+                String base = "topiary_${form}_${species}"
+                String blockModel = "botanikos:block/${base}"
+                writeModel("models/block/${base}", [
+                    parent: 'minecraft:block/cube_all',
+                    textures: [all: "botanikos:block/topiary_${species}"]
+                ])
+                def variants = [:]
+                for (int size = 1; size <= 3; size++) {
+                    for (int layer = 1; layer <= 8; layer++) {
+                        variants["layers=${layer},size=${size}".toString()] = [model: blockModel]
+                    }
+                }
+                writePlant(base, blockModel, variants)
+
+                // Only the original balls ever used separate multipart IDs.
+                if (form == 'ball') {
+                    [medium: 12, large: 28].each { suffix, count ->
+                        def parts = [:]
+                        for (int part = 0; part < count; part++) {
+                            parts["part=${part}".toString()] = [model: blockModel]
+                        }
+                        writePlant("${base}_${suffix}", blockModel, parts)
+                    }
+                }
+            }
+        }
+    }
+}
+sourceSets.main.resources.srcDir(generateTopiaryModels)
+
+// Use Loader's development class path without starting the game or opening a world.
+def modelTask = { String taskName, Object testClass, String details ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        description = details
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'com.oliver.botanikos.Launcher'
+        args(testClass instanceof List ? testClass : [testClass])
+        workingDir layout.buildDirectory.dir(taskName)
+        doFirst { workingDir.mkdirs() }
+    }
+}
+modelTask('benchmarkLawn', 'LawnBenchmark', 'Measure lawn model emission on synthetic terrain using Indigo.')
+modelTask('verifyLawnGeometry', 'LawnGeometryTest', 'Check lawn joins and side clipping.')
+modelTask('verifyTopiaryGeometry', 'TopiaryGeometryTest', 'Check planted topiary meshes and outlines.')
+modelTask('verifyWisteria', 'WisteriaTest', 'Check wisteria placement, joins and rendering cost.')
+modelTask('verifyHedgeSlopes', 'HedgeSlopeTest', 'Check hedge joins, outlines and texture alignment across slopes.')
+modelTask('verifyOrnamentalGrasses', 'OrnamentalGrassTest', 'Check grass and lavender geometry, textures and position-based variation.')
+modelTask('verifyAmbientSounds', 'AmbientSoundsTest', 'Check AmbientSounds groups against all registered Botanikos blocks.')
+// Reuse one transformed Minecraft instance for the suite. Individual tasks stay available.
+def gardenSuite = modelTask('verifyGardenModels', [
+    'LawnGeometryTest', 'TopiaryGeometryTest', 'WisteriaTest', 'HedgeSlopeTest',
+    'OrnamentalGrassTest', 'AmbientSoundsTest'
+], 'Run the six garden model checks with one Fabric bootstrap.')
+test {
+    dependsOn gardenSuite
+    // These executable geometry checks are launched through Knot, outside JUnit.
+    failOnNoDiscoveredTests = false
+}
+
+def foliageLighting = tasks.register('verifyFoliageLighting', JavaExec) {
+    group = 'verification'
+    description = 'Check Complementary terrain and cutout foliage lighting without launching Minecraft.'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.oliver.botanikos.FoliageLightingTest'
+}
+check.dependsOn(foliageLighting)
+
+// Separate from the fast checks. Only this task sees the server test entry point.
+def testWorld
+def cleanTestWorld = tasks.register('cleanTopiaryTestWorld') {
+    doLast {
+        if (testWorld != null && testWorld.parentFile == file(System.getProperty('java.io.tmpdir')).canonicalFile
+                && testWorld.name.startsWith('botanikos-gametest-')) {
+            project.delete(testWorld)
+        }
+    }
+}
+tasks.register('verifyTopiaryMigration', JavaExec) {
+    group = 'verification'
+    finalizedBy cleanTestWorld
+    description = 'Test ornamental grasses, lavender, hedge slopes, wisteria selection and topiary migration on an isolated Fabric GameTest server.'
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    classpath = sourceSets.test.runtimeClasspath + files('src/gametest/resources')
+    mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotServer'
+    args 'nogui'
+    maxHeapSize = '1536m'
+    jvmArgs '-XX:ActiveProcessorCount=3'
+    systemProperty 'java.awt.headless', 'true'
+    systemProperty 'fabric.development', 'true'
+    systemProperty 'fabric-api.gametest', 'true'
+    def report = layout.buildDirectory.file('test-results/topiary-migration/result.xml')
+    systemProperty 'fabric-api.gametest.report-file', report.get().asFile.absolutePath
+    doFirst {
+        report.get().asFile.parentFile.mkdirs()
+        java.nio.file.Files.deleteIfExists(report.get().asFile.toPath())
+        testWorld = java.nio.file.Files.createTempDirectory('botanikos-gametest-').toFile().canonicalFile
+        workingDir testWorld
+        new File(testWorld, 'server.properties').text = 'server-ip=127.0.0.1\nserver-port=0\n'
+    }
+    doLast {
+        def cases = new groovy.xml.XmlSlurper().parse(report.get().asFile).depthFirst().findAll { it.name() == 'testcase' }
+        def expected = ['migrate_across_chunks', 'ornamental_grasses', 'plant_layers', 'select_wisteria_root', 'slope_hedge']
+            .collect { 'botanikos_gametest:topiary_migration_game_test_' + it }
+        // Vanilla also registers its own sentinel in the server suite.
+        expected.add('minecraft:always_pass')
+        if (cases.collect { it.@name.text() }.sort() != expected
+                || cases.any { it.failure.size() || it.error.size() || it.skipped.size() }) {
+            throw new GradleException("Unexpected result in ${report.get().asFile}")
+        }
+    }
+}
+
+processResources {
+    from(files('LICENSE', 'THIRD_PARTY_NOTICES.md', 'ASSET_PROVENANCE.md')) {
+        into 'META-INF'
+    }
+    from('LICENSES') {
+        include 'OFL-1.1.txt'
+        into 'META-INF/LICENSES'
+    }
+
+    inputs.property 'version', version
+    inputs.property 'minecraft_version', minecraft_version
+    inputs.property 'loader_version', loader_version
+    inputs.property 'fabric_api_version', fabric_api_version
+
+    filesMatching('fabric.mod.json') {
+        expand(
+            version: version,
+            minecraft_version: minecraft_version,
+            loader_version: loader_version,
+            fabric_api_version: fabric_api_version
+        )
+    }
+}
